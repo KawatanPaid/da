@@ -11,8 +11,8 @@
         Varsayilan: sadece ESP acik (kutu, isim, saglik, mesafe).
 
     Icerik:
-        V4 animasyonlu arayuz, ESP, Chams, insancil aimbot, triggerbot,
-        spinbot, fullbright, anti-afk, 3. sahis, serbest mouse.
+        V4 animasyonlu arayuz, ESP, Chams, insancil aimbot, recoil control,
+        triggerbot, spinbot, fullbright, anti-afk, 3. sahis, serbest mouse.
 
     Gereksinim:
         Xeno dahil tum executorlar. ESP tamamen ScreenGui tabanlidir;
@@ -68,6 +68,10 @@ end
 local Settings = {
     Enabled = true,
     TeamCheck = false,
+    EspFPS = 30,
+    EspMaxTargets = 24,
+    EspVisibleOnly = false,
+    EspTeamColor = false,
     MaxDistance = 800,
     TextSize = 14,
     Color = Color3.fromRGB(0, 162, 255),
@@ -93,13 +97,22 @@ local Settings = {
     Notifications = true,
 
     Aimbot = false,
+    RecoilControl = false,
+    RecoilStrength = 80,
+    AimbotMode = "Crosshair",
+    AimbotSticky = true,
+    AimbotAutoFire = false,
+    AimbotAutoDelay = 120,
     AimbotFOV = 140,
     AimbotRange = 500,
     AimbotSmooth = 55,
     AimbotHead = false,
     AimbotTeamCheck = false,
     AimbotWallCheck = false,
-    AimbotPredict = 0,
+    AimbotPredict = 100,
+    AimbotProjectileSpeed = 0,
+    AimbotPingLead = true,
+    AimbotSnapFire = true,
     AimbotMarker = false,
     AimbotHuman = false,
     AimbotReaction = 120,
@@ -125,6 +138,27 @@ local Settings = {
     UiClock = true,
     UiScale = 100,
 }
+
+local Keybinds = {
+    Gui = Enum.KeyCode.RightShift,
+    Aimbot = Enum.KeyCode.Minus,
+    FreeMouse = Enum.KeyCode.Equals,
+    Trigger = Enum.KeyCode.T,
+    Panic = Enum.KeyCode.End,
+}
+
+local DEFAULT_KEYBINDS = {
+    Gui = Enum.KeyCode.RightShift,
+    Aimbot = Enum.KeyCode.Minus,
+    FreeMouse = Enum.KeyCode.Equals,
+    Trigger = Enum.KeyCode.T,
+    Panic = Enum.KeyCode.End,
+}
+
+local DEFAULT_SETTINGS = {}
+for k, v in pairs(Settings) do
+    DEFAULT_SETTINGS[k] = v
+end
 
 local running = true
 
@@ -155,7 +189,7 @@ end)
 
 local guiEspMode = true
 
-local SITHRA_BUILD = "4.5-gui"
+local SITHRA_BUILD = "4.7-aim"
 print(string.format(
     "[SITHRA] build %s | executor: %s | mod: GUI",
     SITHRA_BUILD,
@@ -305,11 +339,36 @@ local function wallBlocked(origin, part, char)
     return hit ~= nil
 end
 
+local pingSeconds = 0
+local pingNextAt = 0
+
+local function getPingSeconds()
+    local now = os.clock()
+    if now >= pingNextAt then
+        pingNextAt = now + 1
+        local ok, ping = pcall(function()
+            local stats = game:GetService("Stats")
+            local item = stats.Network.ServerStatsItem["Data Ping"]
+            return item and item:GetValue() or 0
+        end)
+        if ok and type(ping) == "number" and ping > 0 then
+            pingSeconds = math.clamp(ping / 1000, 0, 0.5)
+        end
+    end
+    return pingSeconds
+end
+
+local aimLockName = nil
+local aimLockUntil = 0
+
 local function getAimPosition(cam)
     local me = LocalPlayer
     local camPos = cam.CFrame.Position
     local center = cam.ViewportSize * 0.5
-    local bestPos, bestDist = nil, math.huge
+    local bestPos, bestPart, bestScore = nil, nil, math.huge
+    local bestName, bestDist, bestChar = nil, nil, nil
+    local now = os.clock()
+    local mode = Settings.AimbotMode
     local wantHead = Settings.AimbotHead
 
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -332,26 +391,39 @@ local function getAimPosition(cam)
                 if part then
                     local dist = (camPos - part.Position).Magnitude
                     if dist > 0.5 and dist <= Settings.AimbotRange then
-                        local aimPoint = part.Position
-                        if Settings.AimbotPredict > 0 then
-                            local vel = part.AssemblyLinearVelocity
-                            aimPoint = aimPoint + vel * ((Settings.AimbotPredict / 100) * (dist / 500))
-                        end
                         local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
                         if onScreen and screenPos.Z > 0 then
                             local dx = screenPos.X - center.X
                             local dy = screenPos.Y - center.Y
-                            local score = math.sqrt(dx * dx + dy * dy)
-                            if score <= Settings.AimbotFOV and score < bestDist then
+                            local cross = math.sqrt(dx * dx + dy * dy)
+                            if cross <= Settings.AimbotFOV then
                                 local visible = true
                                 if Settings.AimbotWallCheck then
                                     visible = not wallBlocked(camPos, part, char)
                                 end
                                 if visible then
-                                    bestPos = aimPoint
-                                    bestDist = score
-                                    lastAimName = plr.Name
-                                    lastAimDist = dist
+                                    local score
+                                    if mode == "Distance" then
+                                        score = dist
+                                    elseif mode == "Health" then
+                                        score = hum.Health * 2 + cross * 0.01
+                                    else
+                                        score = cross
+                                    end
+                                    if Settings.AimbotSticky
+                                        and aimLockName
+                                        and now < aimLockUntil
+                                        and plr.Name == aimLockName then
+                                        score = score * 0.72
+                                    end
+                                    if score < bestScore then
+                                        bestScore = score
+                                        bestPos = part.Position
+                                        bestPart = part
+                                        bestName = plr.Name
+                                        bestDist = dist
+                                        bestChar = char
+                                    end
                                 end
                             end
                         end
@@ -361,12 +433,40 @@ local function getAimPosition(cam)
         end
     end
 
-    lastAimPoint = bestPos
-    if not bestPos then
-        lastAimName = nil
-        lastAimDist = nil
+    if bestPos then
+        if Settings.AimbotPredict > 0 and bestPart then
+            local hrp = bestChar and bestChar:FindFirstChild("HumanoidRootPart")
+            local vel = (hrp or bestPart).AssemblyLinearVelocity
+            local travel = 0
+            local proj = Settings.AimbotProjectileSpeed or 0
+            if proj > 0 then
+                travel = bestDist / proj
+            end
+            if Settings.AimbotPingLead then
+                travel = travel + getPingSeconds() * 0.5
+            end
+            travel = math.clamp(travel, 0, 0.6)
+            local lead = vel * (travel * (Settings.AimbotPredict / 100))
+            if lead.Magnitude > 12 then
+                lead = lead.Unit * 12
+            end
+            bestPos = bestPos + lead
+        end
+        lastAimPoint = bestPos
+        lastAimName = bestName
+        lastAimDist = bestDist
+        aimLockName = bestName
+        aimLockUntil = now + 0.45
+        return bestPos, bestPart
     end
-    return bestPos
+
+    lastAimPoint = nil
+    lastAimName = nil
+    lastAimDist = nil
+    if now > aimLockUntil then
+        aimLockName = nil
+    end
+    return nil
 end
 
 -- ====================================================================
@@ -511,6 +611,7 @@ end
 
 local humanTarget, humanLockAt = nil, 0
 local triggerNext = 0
+local aimNextFire = 0
 
 local defaultCameraMode = LocalPlayer.CameraMode
 local defaultMinZoom = LocalPlayer.CameraMinZoomDistance
@@ -519,6 +620,65 @@ local thirdApplied = false
 local freeMouseApplied = false
 
 local aimBound = false
+
+-- ====================================================================
+-- RECOIL CONTROL
+-- Kamera yukari tepme yaptiginda bunun bir kismini ayni karede geri
+-- bastirir. Tool.Activated mobilde de kisa bir ates penceresi acar.
+-- ====================================================================
+
+local recoilLastPitch = nil
+local recoilActiveUntil = 0
+local recoilToolConns = {}
+local recoilCharConn = nil
+local recoilCharAddedConn = nil
+
+local function recoilPulse()
+    recoilActiveUntil = math.max(recoilActiveUntil, os.clock() + 0.22)
+end
+
+local function clearRecoilTools()
+    for _, c in ipairs(recoilToolConns) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    recoilToolConns = {}
+    if recoilCharConn then
+        pcall(function()
+            recoilCharConn:Disconnect()
+        end)
+        recoilCharConn = nil
+    end
+end
+
+local function watchRecoilTool(tool)
+    if not tool or not tool:IsA("Tool") then
+        return
+    end
+    table.insert(recoilToolConns, tool.Activated:Connect(recoilPulse))
+end
+
+local function bindRecoilCharacter(char)
+    clearRecoilTools()
+    recoilLastPitch = nil
+    if not char then
+        return
+    end
+    for _, child in ipairs(char:GetChildren()) do
+        if child:IsA("Tool") then
+            watchRecoilTool(child)
+        end
+    end
+    recoilCharConn = char.ChildAdded:Connect(function(child)
+        if child:IsA("Tool") then
+            watchRecoilTool(child)
+        end
+    end)
+end
+
+bindRecoilCharacter(LocalPlayer.Character)
+recoilCharAddedConn = LocalPlayer.CharacterAdded:Connect(bindRecoilCharacter)
 
 local function aimStep(deltaTime)
     if not running then
@@ -588,6 +748,39 @@ local function aimStep(deltaTime)
         end
     end
 
+    -- GERI TEPME KONTROLU
+    -- Aimbot acikken kamera zaten hedefe kilitlendigi icin carpismamasi
+    -- adina devre disi kalir.
+    if Settings.RecoilControl and not Settings.Aimbot then
+        local rChar = LocalPlayer.Character
+        local rHum = rChar and rChar:FindFirstChildOfClass("Humanoid")
+        local look = cam.CFrame.LookVector
+        local pitch = math.asin(math.clamp(look.Y, -1, 1))
+
+        local firing = false
+        pcall(function()
+            firing = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+        end)
+        firing = firing or os.clock() < recoilActiveUntil
+
+        if firing and rHum and rHum.Health > 0 then
+            if recoilLastPitch then
+                local delta = pitch - recoilLastPitch
+                if delta > 0.0006 then
+                    local strength = math.clamp(Settings.RecoilStrength / 100, 0, 1)
+                    local counter = delta * strength
+                    cam.CFrame = cam.CFrame * CFrame.Angles(-counter, 0, 0)
+                    pitch = pitch - counter
+                end
+            end
+            recoilLastPitch = pitch
+        else
+            recoilLastPitch = pitch
+        end
+    else
+        recoilLastPitch = nil
+    end
+
     -- TRIGGERBOT
     if Settings.Triggerbot and not UIS:GetFocusedTextBox() then
         local now = os.clock()
@@ -604,11 +797,26 @@ local function aimStep(deltaTime)
 
     -- kamera tabanli aim (fare kilidi yok)
     if Settings.Aimbot then
-        local target = getAimPosition(cam)
+        local target, targetPart = getAimPosition(cam)
         if target then
             local now = os.clock()
             local goal = CFrame.lookAt(cam.CFrame.Position, target)
-            local alpha = 1 - math.clamp(Settings.AimbotSmooth / 100, 0, 0.98)
+            local baseAlpha = 1 - math.clamp(Settings.AimbotSmooth / 100, 0, 0.98)
+            local alpha = math.clamp(
+                1 - (1 - baseAlpha) ^ math.max(0.1, dt * 60),
+                0.01,
+                1
+            )
+            local locked = true
+            if Settings.AimbotSnapFire then
+                local firingNow = false
+                pcall(function()
+                    firingNow = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+                end)
+                if firingNow or Settings.AimbotAutoFire then
+                    alpha = math.max(alpha, 0.85)
+                end
+            end
             if Settings.AimbotHuman then
                 if humanTarget ~= lastAimName then
                     humanTarget = lastAimName
@@ -616,6 +824,7 @@ local function aimStep(deltaTime)
                 end
                 if now < humanLockAt then
                     goal = nil
+                    locked = false
                 else
                     local jitter = math.rad(Settings.AimbotJitter)
                     goal = goal * CFrame.Angles(
@@ -630,6 +839,15 @@ local function aimStep(deltaTime)
             end
             if goal then
                 cam.CFrame = cam.CFrame:Lerp(goal, alpha)
+            end
+            if locked and Settings.AimbotAutoFire and not Settings.Triggerbot and targetPart then
+                if now >= aimNextFire then
+                    aimNextFire = now + math.max(0.03, Settings.AimbotAutoDelay / 1000)
+                    if goal then
+                        cam.CFrame = goal
+                    end
+                    doTriggerClick(cam, targetPart)
+                end
             end
         else
             humanTarget = nil
@@ -1055,6 +1273,12 @@ local function drawGuiPlayer(b, cam, plr, char, hum, head, hrp, dist)
     end
 
     local color = Settings.Color
+    if Settings.EspTeamColor then
+        local tc = plr.TeamColor
+        if tc then
+            color = tc.Color
+        end
+    end
     local ts = Settings.TextSize
     local w, h = maxX - minX, maxY - minY
 
@@ -1207,7 +1431,7 @@ renderGuiEsp = function(cam)
     if now < guiEspNextDraw then
         return
     end
-    guiEspNextDraw = now + 0.033
+    guiEspNextDraw = now + (1 / math.clamp(Settings.EspFPS or 30, 10, 120))
 
     if not Settings.Enabled then
         for _, b in pairs(guiCache) do
@@ -1236,7 +1460,11 @@ renderGuiEsp = function(cam)
             end
             if teamOk and char and hum and head and hrp and hum.Health > 0 then
                 local dist = (camPos - hrp.Position).Magnitude
-                if dist <= Settings.MaxDistance then
+                local visible = true
+                if Settings.EspVisibleOnly then
+                    visible = not wallBlocked(camPos, head, char)
+                end
+                if visible and dist <= Settings.MaxDistance then
                     list[#list + 1] = {
                         plr = plr,
                         char = char,
@@ -1257,7 +1485,8 @@ renderGuiEsp = function(cam)
     local seen = {}
     local count = 0
 
-    for i = 1, math.min(#list, ESP_MAX) do
+    local maxTargets = math.clamp(Settings.EspMaxTargets or ESP_MAX, 1, 64)
+    for i = 1, math.min(#list, maxTargets) do
         local info = list[i]
         seen[info.plr] = true
         local b = guiCache[info.plr]
@@ -1870,6 +2099,9 @@ print("[SITHRA] asama 2/6: pencere ve sekmeler hazir")
 
 -- widget fabrikalari
 local order = 0
+local toggleByLabel = {}
+local sliderByLabel = {}
+local choiceByLabel = {}
 
 local function sectionLabel(parent, text)
     order = order + 1
@@ -2017,9 +2249,11 @@ local function createToggle(parent, label, value, changed, keepOnPanic)
     table.insert(toggleRegistry, { set = set, get = function()
         return state
     end, keep = keepOnPanic })
-    return { Set = set, Get = function()
+    local handle = { Set = set, Get = function()
         return state
     end }
+    toggleByLabel[label] = handle
+    return handle
 end
 local function createSlider(parent, label, min, max, value, step, changed)
     order = order + 1
@@ -2167,7 +2401,95 @@ local function createSlider(parent, label, min, max, value, step, changed)
     if changed then
         changed(value)
     end
-    return { Set = setValue }
+    local handle = { Set = setValue }
+    sliderByLabel[label] = handle
+    return handle
+end
+
+local function createChoice(parent, label, options, current, changed)
+    order = order + 1
+    local row = inst("Frame", {
+        Size = UDim2.new(1, 0, 0, 38),
+        BackgroundColor3 = C.row,
+        BackgroundTransparency = 1,
+        LayoutOrder = order,
+        Parent = parent,
+    })
+    inst("UICorner", { CornerRadius = UDim.new(0, 6), Parent = row })
+    inst("TextLabel", {
+        Size = UDim2.new(0.52, 0, 1, 0),
+        Position = UDim2.new(0, 10, 0, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 12,
+        TextColor3 = C.text,
+        Text = label,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = row,
+    })
+    local btn = inst("TextButton", {
+        Size = UDim2.new(0, 132, 0, 24),
+        Position = UDim2.new(1, -142, 0.5, -12),
+        BackgroundColor3 = C.off,
+        BackgroundTransparency = 0.25,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        TextColor3 = Settings.Color,
+        Text = "",
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        Parent = row,
+    })
+    inst("UICorner", { CornerRadius = UDim.new(0, 6), Parent = btn })
+    local stroke = inst("UIStroke", {
+        Color = Settings.Color,
+        Thickness = 1,
+        Transparency = 0.45,
+        Parent = btn,
+    })
+
+    local state = current
+    local function labelFor(v)
+        for _, opt in ipairs(options) do
+            if opt.value == v then
+                return opt.label
+            end
+        end
+        return tostring(v)
+    end
+    local function paint()
+        btn.Text = labelFor(state)
+    end
+    local function set(v, fire)
+        state = v
+        paint()
+        if fire and changed then
+            changed(v)
+        end
+    end
+
+    btn.MouseButton1Click:Connect(function()
+        ripple(btn)
+        local idx = 1
+        for i, opt in ipairs(options) do
+            if opt.value == state then
+                idx = i
+                break
+            end
+        end
+        set(options[(idx % #options) + 1].value, true)
+    end)
+    onAccent(function()
+        btn.TextColor3 = Settings.Color
+        stroke.Color = Settings.Color
+    end)
+
+    paint()
+    local handle = { Set = set, Get = function()
+        return state
+    end }
+    choiceByLabel[label] = handle
+    return handle
 end
 
 -- ====================================================================
@@ -2310,6 +2632,21 @@ createToggle(page1, "Saglik Yazisi", Settings.HealthText, function(v)
     Settings.HealthText = v
 end)
 
+sectionLabel(page1, "PERFORMANS")
+
+createSlider(page1, "ESP FPS", 15, 60, Settings.EspFPS, 5, function(v)
+    Settings.EspFPS = v
+end)
+createSlider(page1, "Maks Hedef", 4, 64, Settings.EspMaxTargets, 4, function(v)
+    Settings.EspMaxTargets = v
+end)
+createToggle(page1, "Sadece Gorunen", Settings.EspVisibleOnly, function(v)
+    Settings.EspVisibleOnly = v
+end)
+createToggle(page1, "Takim Rengi", Settings.EspTeamColor, function(v)
+    Settings.EspTeamColor = v
+end)
+
 print("[SITHRA] asama 3/6: gorsel sekmesi hazir")
 
 -- ====================================================================
@@ -2333,6 +2670,15 @@ end)
 createSlider(page3, "Tahmin", 0, 100, Settings.AimbotPredict, 5, function(v)
     Settings.AimbotPredict = v
 end)
+createSlider(page3, "Mermi Hizi", 0, 3000, Settings.AimbotProjectileSpeed, 50, function(v)
+    Settings.AimbotProjectileSpeed = v
+end)
+createToggle(page3, "Ping Telafisi", Settings.AimbotPingLead, function(v)
+    Settings.AimbotPingLead = v
+end)
+createToggle(page3, "Ates Aninda Hizlan", Settings.AimbotSnapFire, function(v)
+    Settings.AimbotSnapFire = v
+end)
 createToggle(page3, "Insancil Aimbot", Settings.AimbotHuman, function(v)
     Settings.AimbotHuman = v
 end)
@@ -2353,6 +2699,31 @@ createToggle(page3, "Duvar Kontrolu", Settings.AimbotWallCheck, function(v)
 end)
 createToggle(page3, "Hedef Isareti", Settings.AimbotMarker, function(v)
     Settings.AimbotMarker = v
+end)
+createChoice(page3, "Hedef Modu", {
+    { value = "Crosshair", label = "Nisan" },
+    { value = "Distance", label = "Mesafe" },
+    { value = "Health", label = "Dusuk HP" },
+}, Settings.AimbotMode, function(v)
+    Settings.AimbotMode = v
+end)
+createToggle(page3, "Sabit Hedef", Settings.AimbotSticky, function(v)
+    Settings.AimbotSticky = v
+end)
+createToggle(page3, "Otomatik Ates", Settings.AimbotAutoFire, function(v)
+    Settings.AimbotAutoFire = v
+end)
+createSlider(page3, "Ates Gecikmesi", 30, 500, Settings.AimbotAutoDelay, 10, function(v)
+    Settings.AimbotAutoDelay = v
+end)
+
+sectionLabel(page3, "GERI TEPME")
+
+createToggle(page3, "Recoil Control", Settings.RecoilControl, function(v)
+    Settings.RecoilControl = v
+end)
+createSlider(page3, "Recoil Gucu", 0, 100, Settings.RecoilStrength, 5, function(v)
+    Settings.RecoilStrength = v
 end)
 
 sectionLabel(page3, "KAMERA")
@@ -2704,6 +3075,436 @@ onAccent(function()
     badge.BackgroundColor3 = Settings.Color
 end)
 
+-- ====================================================================
+-- KISAYOLLAR
+-- ====================================================================
+
+sectionLabel(page2, "KISAYOLLAR")
+
+local BIND_ROWS = {
+    { id = "Gui", label = "Arayuz" },
+    { id = "Aimbot", label = "Aimbot" },
+    { id = "FreeMouse", label = "Mouse Serbest" },
+    { id = "Trigger", label = "Triggerbot" },
+    { id = "Panic", label = "Panik" },
+}
+local bindButtons = {}
+local bindLabels = {}
+local capturingBind = nil
+
+for _, row in ipairs(BIND_ROWS) do
+    bindLabels[row.id] = row.label
+end
+
+local function refreshBindButtons()
+    for id, btn in pairs(bindButtons) do
+        local code = Keybinds[id]
+        btn.Text = (capturingBind == id) and "Tus bekleniyor..." or (code and code.Name or "?")
+    end
+end
+
+local function beginBindCapture(id)
+    capturingBind = id
+    refreshBindButtons()
+    toast("Kisayol", bindLabels[id] .. " icin yeni tusa bas. ESC iptal.")
+end
+
+for _, row in ipairs(BIND_ROWS) do
+    order = order + 1
+    local bindId = row.id
+    local fr = inst("Frame", {
+        Size = UDim2.new(1, 0, 0, 34),
+        BackgroundTransparency = 1,
+        LayoutOrder = order,
+        Parent = page2,
+    })
+    inst("TextLabel", {
+        Size = UDim2.new(0.5, 0, 1, 0),
+        Position = UDim2.new(0, 10, 0, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 12,
+        TextColor3 = C.text,
+        Text = row.label,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = fr,
+    })
+    local btn = inst("TextButton", {
+        Size = UDim2.new(0, 132, 0, 24),
+        Position = UDim2.new(1, -142, 0.5, -12),
+        BackgroundColor3 = C.off,
+        BackgroundTransparency = 0.25,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        TextColor3 = Settings.Color,
+        Text = "",
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        Parent = fr,
+    })
+    inst("UICorner", { CornerRadius = UDim.new(0, 6), Parent = btn })
+    local stroke = inst("UIStroke", {
+        Color = Settings.Color,
+        Thickness = 1,
+        Transparency = 0.45,
+        Parent = btn,
+    })
+    btn.MouseButton1Click:Connect(function()
+        ripple(btn)
+        beginBindCapture(bindId)
+    end)
+    onAccent(function()
+        btn.TextColor3 = Settings.Color
+        stroke.Color = Settings.Color
+    end)
+    bindButtons[bindId] = btn
+end
+refreshBindButtons()
+
+-- ====================================================================
+-- PROFIL / AYAR KAYDI
+-- ====================================================================
+
+sectionLabel(page2, "PROFIL")
+
+local CONFIG_FILE = "SITHRA_ESP.cfg"
+local canWriteFile = type(writefile) == "function"
+local canReadFile = type(readfile) == "function"
+local configStatus = nil
+
+local function colorToConfig(c)
+    return string.format(
+        "%d,%d,%d",
+        math.floor(c.R * 255 + 0.5),
+        math.floor(c.G * 255 + 0.5),
+        math.floor(c.B * 255 + 0.5)
+    )
+end
+
+local function colorFromConfig(text)
+    local r, g, b = string.match(text or "", "(%d+),(%d+),(%d+)")
+    if not r then
+        return nil
+    end
+    return Color3.fromRGB(
+        math.clamp(tonumber(r) or 0, 0, 255),
+        math.clamp(tonumber(g) or 0, 0, 255),
+        math.clamp(tonumber(b) or 0, 0, 255)
+    )
+end
+
+local function serializeConfig()
+    local out = { "# SITHRA config v1" }
+    local keys = {}
+    for k in pairs(Settings) do
+        table.insert(keys, k)
+    end
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+        local v = Settings[k]
+        local line = nil
+        if type(v) == "boolean" then
+            line = k .. "=" .. (v and "1" or "0")
+        elseif type(v) == "number" then
+            line = k .. "=" .. tostring(v)
+        elseif type(v) == "string" then
+            line = k .. "=" .. v
+        elseif typeof(v) == "Color3" then
+            line = k .. "=" .. colorToConfig(v)
+        end
+        if line then
+            out[#out + 1] = line
+        end
+    end
+    local binds = {}
+    for k in pairs(Keybinds) do
+        table.insert(binds, k)
+    end
+    table.sort(binds)
+    for _, k in ipairs(binds) do
+        local code = Keybinds[k]
+        out[#out + 1] = "bind_" .. k .. "=" .. (code and code.Name or "Unknown")
+    end
+    return table.concat(out, "\n")
+end
+
+local function parseConfig(text)
+    local count = 0
+    for line in string.gmatch(text, "[^\r\n]+") do
+        if line:sub(1, 1) ~= "#" then
+            local key, value = string.match(line, "^([%w_]+)=(.*)$")
+            if key then
+                local bindAction = string.match(key, "^bind_(%w+)$")
+                if bindAction then
+                    if Keybinds[bindAction] ~= nil then
+                        local ok, code = pcall(function()
+                            return Enum.KeyCode[value]
+                        end)
+                        if ok and code then
+                            Keybinds[bindAction] = code
+                            count = count + 1
+                        end
+                    end
+                elseif Settings[key] ~= nil then
+                    local cur = Settings[key]
+                    if type(cur) == "boolean" then
+                        Settings[key] = (value == "1" or value == "true")
+                        count = count + 1
+                    elseif type(cur) == "number" then
+                        local n = tonumber(value)
+                        if n then
+                            Settings[key] = n
+                            count = count + 1
+                        end
+                    elseif type(cur) == "string" then
+                        Settings[key] = value
+                        count = count + 1
+                    elseif typeof(cur) == "Color3" then
+                        local c = colorFromConfig(value)
+                        if c then
+                            Settings[key] = c
+                            count = count + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return count
+end
+
+local SYNC_TOGGLES = {
+    { "ESP Acik", "Enabled" },
+    { "Kutu", "Box" },
+    { "Dolgu", "Fill" },
+    { "Isim", "Name" },
+    { "Saglik", "Health" },
+    { "Mesafe", "Distance" },
+    { "Silah", "Tool" },
+    { "Iskelet", "Skeleton" },
+    { "Chams", "Chams" },
+    { "Tracer", "Tracer" },
+    { "Kafa Noktasi", "HeadDot" },
+    { "Kose Stili", "CornerBox" },
+    { "Display Name", "DisplayName" },
+    { "Saglik Yazisi", "HealthText" },
+    { "Sadece Gorunen", "EspVisibleOnly" },
+    { "Takim Rengi", "EspTeamColor" },
+    { "Takim Kontrolu", "TeamCheck" },
+    { "Gokkusagi", "Rainbow" },
+    { "Watermark", "Watermark" },
+    { "Bildirimler", "Notifications" },
+    { "Arayuz Efektleri", "UiEffects" },
+    { "Saat", "UiClock" },
+    { "Aimbot  ( - )", "Aimbot" },
+    { "Insancil Aimbot", "AimbotHuman" },
+    { "Kafa Vurusu", "AimbotHead" },
+    { "Takim Arkadasi Kontrolu", "AimbotTeamCheck" },
+    { "Duvar Kontrolu", "AimbotWallCheck" },
+    { "Hedef Isareti", "AimbotMarker" },
+    { "Sabit Hedef", "AimbotSticky" },
+    { "Otomatik Ates", "AimbotAutoFire" },
+    { "Ping Telafisi", "AimbotPingLead" },
+    { "Ates Aninda Hizlan", "AimbotSnapFire" },
+    { "Recoil Control", "RecoilControl" },
+    { "3. Sahis Kamera", "ThirdPerson" },
+    { "Mouse Serbest  ( + )", "FreeMouse" },
+    { "Triggerbot", "Triggerbot" },
+    { "Trigger Takim Kontrolu", "TriggerTeamCheck" },
+    { "Trigger Duvar Kontrolu", "TriggerWallCheck" },
+    { "Spinbot", "Spinbot" },
+    { "Kamera Spin", "SpinCamera" },
+    { "Fullbright", "Fullbright" },
+    { "Anti-AFK", "AntiAFK" },
+}
+
+local SYNC_SLIDERS = {
+    { "ESP FPS", "EspFPS" },
+    { "Maks Hedef", "EspMaxTargets" },
+    { "Arayuz Olcegi", "UiScale" },
+    { "Maksimum Mesafe", "MaxDistance" },
+    { "Yazi Boyutu", "TextSize" },
+    { "Aimbot FOV", "AimbotFOV" },
+    { "Aimbot Mesafe", "AimbotRange" },
+    { "Yumusatma", "AimbotSmooth" },
+    { "Tahmin", "AimbotPredict" },
+    { "Mermi Hizi", "AimbotProjectileSpeed" },
+    { "Tepki Suresi (ms)", "AimbotReaction" },
+    { "Titreme (derece)", "AimbotJitter" },
+    { "Ates Gecikmesi", "AimbotAutoDelay" },
+    { "Recoil Gucu", "RecoilStrength" },
+    { "Trigger FOV", "TriggerFOV" },
+    { "Trigger Mesafe", "TriggerRange" },
+    { "Trigger Gecikme (ms)", "TriggerDelay" },
+    { "Spin Hizi", "SpinSpeed" },
+}
+
+local SYNC_CHOICES = {
+    { "Hedef Modu", "AimbotMode" },
+}
+
+local function syncUiFromSettings()
+    for _, item in ipairs(SYNC_TOGGLES) do
+        local handle = toggleByLabel[item[1]]
+        if handle and type(Settings[item[2]]) == "boolean" then
+            handle.Set(Settings[item[2]], false)
+        end
+    end
+    for _, item in ipairs(SYNC_SLIDERS) do
+        local handle = sliderByLabel[item[1]]
+        if handle and type(Settings[item[2]]) == "number" then
+            handle.Set(Settings[item[2]], false)
+        end
+    end
+    for _, item in ipairs(SYNC_CHOICES) do
+        local handle = choiceByLabel[item[1]]
+        if handle and Settings[item[2]] ~= nil then
+            handle.Set(Settings[item[2]], false)
+        end
+    end
+end
+
+local function applyDerivedSettings()
+    uiScaleFactor = Settings.UiScale / 100
+    if applyInterfaceScale then
+        pcall(applyInterfaceScale)
+    end
+    pcall(function()
+        applyFullbright(Settings.Fullbright)
+    end)
+    pcall(refreshChams)
+    pcall(applyAccent)
+    pcall(function()
+        selectSwatch(Settings.Color)
+    end)
+    if clockLbl then
+        clockLbl.Visible = Settings.UiClock
+    end
+    if shine then
+        shine.Visible = Settings.UiEffects
+    end
+    if not Settings.UiEffects and winGradient then
+        winGradient.Offset = Vector2.new(0, 0)
+    end
+end
+
+local function saveConfig()
+    local text = serializeConfig()
+    local fileOk = false
+    if canWriteFile then
+        fileOk = pcall(function()
+            writefile(CONFIG_FILE, text)
+        end)
+    end
+    local env = nil
+    pcall(function()
+        env = getgenv()
+    end)
+    if env then
+        env.SITHRA_ESP_Config = text
+    end
+    if configStatus then
+        configStatus.Text = fileOk and "Kayit: dosya" or "Kayit: oturum"
+    end
+    toast("Profil", fileOk and "Dosyaya kaydedildi." or "Oturuma kaydedildi.")
+end
+
+local function loadConfig()
+    local text = nil
+    if canReadFile then
+        pcall(function()
+            text = readfile(CONFIG_FILE)
+        end)
+    end
+    if type(text) ~= "string" then
+        pcall(function()
+            local env = getgenv()
+            if env then
+                text = env.SITHRA_ESP_Config
+            end
+        end)
+    end
+    if type(text) ~= "string" or text == "" then
+        toast("Profil", "Kayit bulunamadi.")
+        return
+    end
+    local n = parseConfig(text)
+    savedColor = Settings.Color
+    syncUiFromSettings()
+    applyDerivedSettings()
+    refreshBindButtons()
+    if configStatus then
+        configStatus.Text = "Yuklendi: " .. tostring(n) .. " ayar"
+    end
+    toast("Profil", string.format("%d ayar yuklendi.", n))
+end
+
+local function resetConfig()
+    for k, v in pairs(DEFAULT_SETTINGS) do
+        Settings[k] = v
+    end
+    for k, v in pairs(DEFAULT_KEYBINDS) do
+        Keybinds[k] = v
+    end
+    savedColor = DEFAULT_SETTINGS.Color
+    syncUiFromSettings()
+    applyDerivedSettings()
+    refreshBindButtons()
+    if configStatus then
+        configStatus.Text = "Kayit: varsayilan"
+    end
+    toast("Profil", "Varsayilan ayarlara donuldu.")
+end
+
+local function configAction(text, callback)
+    order = order + 1
+    local btn = inst("TextButton", {
+        Size = UDim2.new(1, 0, 0, 30),
+        BackgroundColor3 = C.row,
+        BackgroundTransparency = 0.15,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = Settings.Color,
+        Text = text,
+        LayoutOrder = order,
+        Parent = page2,
+    })
+    inst("UICorner", { CornerRadius = UDim.new(0, 6), Parent = btn })
+    local stroke = inst("UIStroke", {
+        Color = Settings.Color,
+        Thickness = 1,
+        Transparency = 0.5,
+        Parent = btn,
+    })
+    btn.MouseButton1Click:Connect(function()
+        ripple(btn)
+        callback()
+    end)
+    onAccent(function()
+        btn.TextColor3 = Settings.Color
+        stroke.Color = Settings.Color
+    end)
+    return btn
+end
+
+configAction("Ayarlari Kaydet", saveConfig)
+configAction("Ayarlari Yukle", loadConfig)
+configAction("Varsayilanlara Don", resetConfig)
+
+order = order + 1
+configStatus = inst("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 16),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    TextSize = 9,
+    TextColor3 = C.sub,
+    Text = canWriteFile and "Depolama: dosya" or "Depolama: oturum",
+    TextXAlignment = Enum.TextXAlignment.Left,
+    LayoutOrder = order,
+    Parent = page2,
+})
+
 print("[SITHRA] asama 5/6: ayarlar sekmesi ve renkler hazir")
 
 -- ====================================================================
@@ -2752,7 +3553,7 @@ inst("TextLabel", {
     Font = Enum.Font.Gotham,
     TextSize = 10,
     TextColor3 = C.sub,
-    Text = "RShift | End",
+    Text = Keybinds.Gui.Name .. " | " .. Keybinds.Panic.Name,
     TextXAlignment = Enum.TextXAlignment.Right,
     Parent = footer,
 })
@@ -2933,6 +3734,14 @@ local function cleanup()
         end)
     end
     stopAimStep()
+    if recoilCharAddedConn then
+        pcall(function()
+            recoilCharAddedConn:Disconnect()
+        end)
+        recoilCharAddedConn = nil
+    end
+    clearRecoilTools()
+    recoilLastPitch = nil
     if freeMouseApplied then
         pcall(function()
             UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
@@ -3009,21 +3818,35 @@ UIS.InputBegan:Connect(function(input, gpe)
     if gpe then
         return
     end
+    if capturingBind then
+        local id = capturingBind
+        capturingBind = nil
+        if input.KeyCode ~= Enum.KeyCode.Escape and input.KeyCode ~= Enum.KeyCode.Unknown then
+            Keybinds[id] = input.KeyCode
+            toast("Kisayol", bindLabels[id] .. " = " .. input.KeyCode.Name)
+        else
+            toast("Kisayol", "Iptal edildi.")
+        end
+        refreshBindButtons()
+        return
+    end
     if not (screen and screen.Parent) then
         return
     end
-    if input.KeyCode == Enum.KeyCode.RightShift then
+    if input.KeyCode == Keybinds.Gui then
         setWindowVisible(not windowVisible)
-    elseif input.KeyCode == Enum.KeyCode.Minus or input.KeyCode == Enum.KeyCode.KeypadMinus then
+    elseif input.KeyCode == Keybinds.Aimbot
+        or (Keybinds.Aimbot == Enum.KeyCode.Minus and input.KeyCode == Enum.KeyCode.KeypadMinus) then
         aimToggle.Set(not Settings.Aimbot, true)
         toast("Aimbot", Settings.Aimbot and "Acik" or "Kapali")
-    elseif input.KeyCode == Enum.KeyCode.Equals or input.KeyCode == Enum.KeyCode.KeypadPlus then
+    elseif input.KeyCode == Keybinds.FreeMouse
+        or (Keybinds.FreeMouse == Enum.KeyCode.Equals and input.KeyCode == Enum.KeyCode.KeypadPlus) then
         freeMouseToggle.Set(not Settings.FreeMouse, true)
         toast("Mouse", Settings.FreeMouse and "Serbest" or "Kilitli")
-    elseif input.KeyCode == Enum.KeyCode.T then
+    elseif input.KeyCode == Keybinds.Trigger then
         triggerToggle.Set(not Settings.Triggerbot, true)
         toast("Triggerbot", Settings.Triggerbot and "Acik" or "Kapali")
-    elseif input.KeyCode == Enum.KeyCode.End then
+    elseif input.KeyCode == Keybinds.Panic then
         panicOff()
     end
 end)
@@ -3060,6 +3883,7 @@ connRender = RunService.RenderStepped:Connect(function(dt)
     end
 
     local needAim = Settings.Aimbot
+        or Settings.RecoilControl
         or Settings.Triggerbot
         or Settings.ThirdPerson
         or Settings.FreeMouse
