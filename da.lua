@@ -72,6 +72,7 @@ local Settings = {
     EspMaxTargets = 24,
     EspVisibleOnly = false,
     EspTeamColor = false,
+    EspTargetHighlight = true,
     MaxDistance = 800,
     TextSize = 14,
     Color = Color3.fromRGB(0, 162, 255),
@@ -113,6 +114,7 @@ local Settings = {
     AimbotProjectileSpeed = 0,
     AimbotPingLead = true,
     AimbotSnapFire = true,
+    AimbotHardLock = false,
     AimbotMarker = false,
     AimbotHuman = false,
     AimbotReaction = 120,
@@ -189,7 +191,7 @@ end)
 
 local guiEspMode = true
 
-local SITHRA_BUILD = "4.7-aim"
+local SITHRA_BUILD = "4.8-aim"
 print(string.format(
     "[SITHRA] build %s | executor: %s | mod: GUI",
     SITHRA_BUILD,
@@ -837,6 +839,9 @@ local function aimStep(deltaTime)
             else
                 humanTarget = nil
             end
+            if Settings.AimbotHardLock then
+                alpha = 1
+            end
             if goal then
                 cam.CFrame = cam.CFrame:Lerp(goal, alpha)
             end
@@ -1279,6 +1284,10 @@ local function drawGuiPlayer(b, cam, plr, char, hum, head, hrp, dist)
             color = tc.Color
         end
     end
+    local locked = Settings.EspTargetHighlight and Settings.Aimbot and lastAimName == plr.Name
+    if locked then
+        color = Color3.fromRGB(255, 88, 120)
+    end
     local ts = Settings.TextSize
     local w, h = maxX - minX, maxY - minY
 
@@ -1296,8 +1305,8 @@ local function drawGuiPlayer(b, cam, plr, char, hum, head, hrp, dist)
                     local ux, uy = dx / len, dy / len
                     local l1 = cornerLine(b, (i - 1) * 2 + 1)
                     local l2 = cornerLine(b, (i - 1) * 2 + 2)
-                    setGuiLine(l1, a.X, a.Y, a.X + ux * seg, a.Y + uy * seg, 2, color, 0)
-                    setGuiLine(l2, c.X, c.Y, c.X - ux * seg, c.Y - uy * seg, 2, color, 0)
+                    setGuiLine(l1, a.X, a.Y, a.X + ux * seg, a.Y + uy * seg, locked and 3 or 2, color, 0)
+                    setGuiLine(l2, c.X, c.Y, c.X - ux * seg, c.Y - uy * seg, locked and 3 or 2, color, 0)
                 end
             end
         else
@@ -1305,6 +1314,7 @@ local function drawGuiPlayer(b, cam, plr, char, hum, head, hrp, dist)
             b.box.Size = UDim2.fromOffset(w, h)
             b.stroke.Color = color
             b.stroke.Transparency = 0
+            b.stroke.Thickness = locked and 2 or 1
             b.box.Visible = true
         end
     end
@@ -1319,7 +1329,8 @@ local function drawGuiPlayer(b, cam, plr, char, hum, head, hrp, dist)
     if Settings.HeadDot then
         local hp = project(cam, head.Position)
         if hp then
-            b.headDot.Size = UDim2.fromOffset(6, 6)
+            local dotSize = locked and 8 or 6
+            b.headDot.Size = UDim2.fromOffset(dotSize, dotSize)
             b.headDot.Position = UDim2.fromOffset(hp.X, hp.Y)
             b.headDot.BackgroundColor3 = color
             b.headDot.Visible = true
@@ -2646,6 +2657,9 @@ end)
 createToggle(page1, "Takim Rengi", Settings.EspTeamColor, function(v)
     Settings.EspTeamColor = v
 end)
+createToggle(page1, "Hedef Vurgusu", Settings.EspTargetHighlight, function(v)
+    Settings.EspTargetHighlight = v
+end)
 
 print("[SITHRA] asama 3/6: gorsel sekmesi hazir")
 
@@ -2678,6 +2692,9 @@ createToggle(page3, "Ping Telafisi", Settings.AimbotPingLead, function(v)
 end)
 createToggle(page3, "Ates Aninda Hizlan", Settings.AimbotSnapFire, function(v)
     Settings.AimbotSnapFire = v
+end)
+createToggle(page3, "Aninda Kilit", Settings.AimbotHardLock, function(v)
+    Settings.AimbotHardLock = v
 end)
 createToggle(page3, "Insancil Aimbot", Settings.AimbotHuman, function(v)
     Settings.AimbotHuman = v
@@ -3091,6 +3108,7 @@ local BIND_ROWS = {
 local bindButtons = {}
 local bindLabels = {}
 local capturingBind = nil
+local footerKeysLbl = nil
 
 for _, row in ipairs(BIND_ROWS) do
     bindLabels[row.id] = row.label
@@ -3100,6 +3118,11 @@ local function refreshBindButtons()
     for id, btn in pairs(bindButtons) do
         local code = Keybinds[id]
         btn.Text = (capturingBind == id) and "Tus bekleniyor..." or (code and code.Name or "?")
+    end
+    if footerKeysLbl then
+        local guiKey = Keybinds.Gui and Keybinds.Gui.Name or "?"
+        local panicKey = Keybinds.Panic and Keybinds.Panic.Name or "?"
+        footerKeysLbl.Text = guiKey .. " | " .. panicKey
     end
 end
 
@@ -3290,6 +3313,7 @@ local SYNC_TOGGLES = {
     { "Saglik Yazisi", "HealthText" },
     { "Sadece Gorunen", "EspVisibleOnly" },
     { "Takim Rengi", "EspTeamColor" },
+    { "Hedef Vurgusu", "EspTargetHighlight" },
     { "Takim Kontrolu", "TeamCheck" },
     { "Gokkusagi", "Rainbow" },
     { "Watermark", "Watermark" },
@@ -3306,6 +3330,7 @@ local SYNC_TOGGLES = {
     { "Otomatik Ates", "AimbotAutoFire" },
     { "Ping Telafisi", "AimbotPingLead" },
     { "Ates Aninda Hizlan", "AimbotSnapFire" },
+    { "Aninda Kilit", "AimbotHardLock" },
     { "Recoil Control", "RecoilControl" },
     { "3. Sahis Kamera", "ThirdPerson" },
     { "Mouse Serbest  ( + )", "FreeMouse" },
@@ -3546,7 +3571,7 @@ local statusLbl = inst("TextLabel", {
     TextXAlignment = Enum.TextXAlignment.Left,
     Parent = footer,
 })
-inst("TextLabel", {
+footerKeysLbl = inst("TextLabel", {
     Size = UDim2.new(0, 96, 1, 0),
     Position = UDim2.new(1, -106, 0, 0),
     BackgroundTransparency = 1,
